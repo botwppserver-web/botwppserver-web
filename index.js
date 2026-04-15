@@ -1,16 +1,71 @@
 const { Client, LocalAuth } = require('whatsapp-web.js');
 const qrcode = require('qrcode-terminal');
+const QRCode = require('qrcode');
 const http = require('http');
 const { handleMessage } = require('./src/bot');
 const { flushSessions } = require('./src/sessions');
 
-// --- Health check HTTP (mantém Render acordado) ---
+// --- Estado do bot ---
+let currentQR = null;
+let botStatus = 'iniciando';
+
+// --- Página web com QR Code ---
 const PORT = process.env.PORT || 3000;
-http.createServer((_req, res) => {
-  res.writeHead(200);
-  res.end('Bot rodando');
+http.createServer(async (req, res) => {
+  if (req.url === '/qr' && currentQR) {
+    const qrImage = await QRCode.toDataURL(currentQR, { width: 300 });
+    res.writeHead(200, { 'Content-Type': 'text/html' });
+    res.end(`
+      <!DOCTYPE html>
+      <html>
+      <head>
+        <title>Bot WhatsApp</title>
+        <meta http-equiv="refresh" content="5">
+        <style>
+          body { font-family: Arial; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; background: #f0f0f0; }
+          .card { background: white; padding: 40px; border-radius: 12px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); text-align: center; }
+          h2 { color: #25D366; }
+          p { color: #666; }
+        </style>
+      </head>
+      <body>
+        <div class="card">
+          <h2>Conectar WhatsApp</h2>
+          <p>Escaneie o QR Code abaixo com o WhatsApp:</p>
+          <img src="${qrImage}" />
+          <p><small>A página atualiza automaticamente a cada 5 segundos</small></p>
+        </div>
+      </body>
+      </html>
+    `);
+  } else {
+    res.writeHead(200, { 'Content-Type': 'text/html' });
+    res.end(`
+      <!DOCTYPE html>
+      <html>
+      <head>
+        <title>Bot WhatsApp</title>
+        <meta http-equiv="refresh" content="5">
+        <style>
+          body { font-family: Arial; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; background: #f0f0f0; }
+          .card { background: white; padding: 40px; border-radius: 12px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); text-align: center; }
+          .online { color: #25D366; }
+          .waiting { color: #FF9800; }
+        </style>
+      </head>
+      <body>
+        <div class="card">
+          ${botStatus === 'conectado'
+            ? '<h2 class="online">✅ Bot Online</h2><p>O bot está conectado e funcionando.</p>'
+            : '<h2 class="waiting">⏳ Aguardando conexão...</h2><p>Acesse <a href="/qr">/qr</a> para escanear o QR Code.</p>'
+          }
+        </div>
+      </body>
+      </html>
+    `);
+  }
 }).listen(PORT, () => {
-  console.log(`[http] Health check na porta ${PORT}`);
+  console.log(`[http] Servidor web na porta ${PORT}`);
 });
 
 const puppeteerArgs = ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu'];
@@ -29,7 +84,9 @@ const client = new Client({
 
 // --- QR Code ---
 client.on('qr', (qr) => {
-  console.log('QR Code recebido, escaneie com o WhatsApp:');
+  currentQR = qr;
+  botStatus = 'aguardando_qr';
+  console.log('[bot] QR Code recebido. Acesse a URL do Render + /qr para escanear.');
   qrcode.generate(qr, { small: true });
 });
 
@@ -38,6 +95,8 @@ let bootTimestamp = null;
 
 client.on('ready', () => {
   bootTimestamp = Math.floor(Date.now() / 1000);
+  currentQR = null;
+  botStatus = 'conectado';
   console.log('[bot] Bot esta pronto!');
 });
 
