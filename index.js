@@ -68,11 +68,22 @@ http.createServer(async (req, res) => {
   console.log(`[http] Servidor web na porta ${PORT}`);
 });
 
-const puppeteerArgs = ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu'];
-if (process.env.PUPPETEER_EXECUTABLE_PATH) {
-  puppeteerArgs.push('--single-process');
-}
-
+const puppeteerArgs = [
+  '--no-sandbox',
+  '--disable-setuid-sandbox',
+  '--disable-dev-shm-usage',
+  '--disable-gpu',
+  '--disable-extensions',
+  '--disable-software-rasterizer',
+  '--disable-background-networking',
+  '--disable-default-apps',
+  '--disable-sync',
+  '--disable-translate',
+  '--no-first-run',
+  '--no-zygote',
+  '--single-process',
+  '--js-flags=--max-old-space-size=256',
+];
 const client = new Client({
   authStrategy: new LocalAuth(),
   puppeteer: {
