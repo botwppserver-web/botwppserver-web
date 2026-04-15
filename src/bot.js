@@ -1,132 +1,149 @@
-const { getSession, createSession, deleteSession } = require('./sessions');
-const { calculateDistance } = require('./distance');
-const { PRICE_PER_KM, OWNER_NUMBER } = require('./config');
+const { getSession, createSession, updateSession, deleteSession } = require('./sessions');
+const { OWNER_NUMBER } = require('./config');
+const { logRide } = require('./logger');
+
+function formatPhoneNumber(number) {
+  if (number.length === 13 && number.startsWith('55')) {
+    const ddd = number.slice(2, 4);
+    const num = number.slice(4);
+    return `(${ddd}) ${num.slice(0, 5)}-${num.slice(5)}`;
+  }
+  return number;
+}
+
+async function getPhone(message) {
+  try {
+    const contact = await message.getContact();
+    if (contact.number) {
+      return formatPhoneNumber(contact.number);
+    }
+  } catch (err) {
+    console.error('[bot] Erro ao buscar contato:', err.message);
+  }
+  const raw = message.from.replace('@c.us', '').replace('@lid', '');
+  return formatPhoneNumber(raw);
+}
 
 async function handleMessage(client, message) {
-  if (message.fromMe) return;
+  if (message.fromMe || message.id.fromMe) return;
   if (message.from === 'status@broadcast') return;
-  if (!message.from.endsWith('@c.us')) return;
+  if (!message.from.endsWith('@c.us') && !message.from.endsWith('@lid')) return;
 
   const chatId = message.from;
   const text = message.body.trim();
+  if (!text) return;
+
+  const lower = text.toLowerCase();
   let session = getSession(chatId);
 
-  // Trigger: new conversation from website
+  // --- Comando "cancelar": reseta a conversa a qualquer momento ---
+  if (session && (lower === 'cancelar' || lower === 'cancela' || lower === 'sair')) {
+    deleteSession(chatId);
+    await message.reply('Atendimento cancelado. Se precisar, é só chamar novamente! 😊');
+    return;
+  }
+
+  // --- Trigger: nova conversa vinda do site ---
   if (!session) {
-    if (text.toLowerCase().includes('contato pelo site')) {
-      createSession(chatId);
+    const triggers = ['vim pelo site', 'quero um orçamento', 'quero um orcamento', 'solicitar corrida', 'contato pelo site'];
+    if (triggers.some(t => lower.includes(t))) {
+      const phone = await getPhone(message);
+      createSession(chatId, phone);
       await message.reply(
-        'Olá! Obrigado por entrar em contato pelo nosso site! Vou preparar um orçamento para você.\n\nQual é o seu nome?'
+        'Olá! Obrigado por entrar em contato pelo nosso site! 😊\n\n' +
+        'Para preparar seu orçamento, preciso de algumas informações.\n\n' +
+        'Qual é o seu nome?\n\n' +
+        '_A qualquer momento, digite *cancelar* para encerrar._'
       );
     }
     return;
   }
 
-  // Step: awaiting_name
+  // --- Step: awaiting_name ---
   if (session.step === 'awaiting_name') {
-    session.name = text;
-    session.step = 'awaiting_phone';
-    await message.reply(`Prazer, ${session.name}! Qual o seu telefone para contato?`);
+    updateSession(chatId, { name: text, step: 'awaiting_date' });
+    await message.reply(`Prazer, ${text}! Qual a data da viagem?`);
     return;
   }
 
-  // Step: awaiting_phone
-  if (session.step === 'awaiting_phone') {
-    session.phone = text;
-    session.step = 'awaiting_date';
-    await message.reply('Qual a data da viagem?');
-    return;
-  }
-
-  // Step: awaiting_date
+  // --- Step: awaiting_date ---
   if (session.step === 'awaiting_date') {
-    session.date = text;
-    session.step = 'awaiting_origin';
-    await message.reply('Qual o local de saída?');
+    updateSession(chatId, { date: text, step: 'awaiting_time' });
+    await message.reply('Qual o horário de partida?\n_(Ex: 08:00, 14:30, manhã)_');
     return;
   }
 
-  // Step: awaiting_origin
+  // --- Step: awaiting_time ---
+  if (session.step === 'awaiting_time') {
+    updateSession(chatId, { time: text, step: 'awaiting_passengers' });
+    await message.reply('Quantos passageiros serão?');
+    return;
+  }
+
+  // --- Step: awaiting_passengers ---
+  if (session.step === 'awaiting_passengers') {
+    updateSession(chatId, { passengers: text, step: 'awaiting_origin' });
+    await message.reply('Qual o local de saída?\n_(Ex: Pelourinho, Salvador ou Rua da Ajuda, 100, Salvador)_');
+    return;
+  }
+
+  // --- Step: awaiting_origin ---
   if (session.step === 'awaiting_origin') {
-    session.origin = text;
-    session.step = 'awaiting_destination';
-    await message.reply('Qual o local de destino?');
+    updateSession(chatId, { origin: text, step: 'awaiting_destination' });
+    await message.reply('Qual o local de destino?\n_(Ex: Aeroporto de Salvador ou Shopping da Bahia, Salvador)_');
     return;
   }
 
-  // Step: awaiting_destination
+  // --- Step: awaiting_destination ---
   if (session.step === 'awaiting_destination') {
-    session.destination = text;
-    session.step = 'awaiting_confirmation';
-
-    try {
-      const distanceKm = await calculateDistance(session.origin, session.destination);
-      const price = distanceKm * PRICE_PER_KM;
-      session.distanceKm = distanceKm;
-      session.price = price;
-
-      const priceFormatted = price.toLocaleString('pt-BR', {
-        style: 'currency',
-        currency: 'BRL',
-      });
-
-      await message.reply(
-        `Aqui está o seu orçamento:\n\n` +
-        `De: *${session.origin}*\n` +
-        `Para: *${session.destination}*\n` +
-        `Distância: *${distanceKm} km*\n` +
-        `Valor: *${priceFormatted}*\n\n` +
-        `Deseja confirmar a reserva? (sim/não)`
-      );
-    } catch (error) {
-      await message.reply(
-        'Desculpe, não consegui calcular a distância para os endereços informados. ' +
-        'Por favor, tente novamente com endereços mais específicos.\n\n' +
-        'Qual o local de saída?'
-      );
-      session.step = 'awaiting_origin';
-      session.origin = null;
-      session.destination = null;
-    }
+    updateSession(chatId, { destination: text, step: 'awaiting_roundtrip' });
+    await message.reply('A viagem é *bate-volta*? (sim/não)');
     return;
   }
 
-  // Step: awaiting_confirmation
-  if (session.step === 'awaiting_confirmation') {
-    const answer = text.toLowerCase();
+  // --- Step: awaiting_roundtrip ---
+  if (session.step === 'awaiting_roundtrip') {
+    const isRoundTrip = ['sim', 's', 'si', 'yes', 'bate volta', 'bate-volta'].includes(lower);
+    updateSession(chatId, { roundTrip: isRoundTrip ? 'Sim' : 'Não' });
 
-    if (answer === 'sim') {
-      const priceFormatted = session.price.toLocaleString('pt-BR', {
-        style: 'currency',
-        currency: 'BRL',
-      });
+    const finalSession = getSession(chatId);
 
-      // Notify owner
+    // Notifica o motorista (com try/catch para não perder a corrida)
+    try {
       await client.sendMessage(
         OWNER_NUMBER,
-        `NOVA RESERVA CONFIRMADA\n\n` +
-        `Nome: ${session.name}\n` +
-        `Telefone: ${session.phone}\n` +
-        `Data: ${session.date}\n` +
-        `Saída: ${session.origin}\n` +
-        `Destino: ${session.destination}\n` +
-        `Distância: ${session.distanceKm} km\n` +
-        `Valor: ${priceFormatted}`
+        `🚗 NOVA SOLICITAÇÃO DE CORRIDA\n\n` +
+        `👤 Nome: ${finalSession.name}\n` +
+        `📞 Telefone: ${finalSession.phone}\n` +
+        `📅 Data: ${finalSession.date}\n` +
+        `🕐 Horário: ${finalSession.time}\n` +
+        `👥 Passageiros: ${finalSession.passengers}\n` +
+        `🔄 Bate-volta: ${finalSession.roundTrip}\n` +
+        `📍 Saída: ${finalSession.origin}\n` +
+        `📍 Destino: ${finalSession.destination}`
       );
-
+    } catch (err) {
+      console.error('[bot] Erro ao notificar motorista:', err.message);
       await message.reply(
-        'Reserva confirmada com sucesso! Entraremos em contato em breve para mais detalhes. Obrigado!'
+        'Desculpe, houve um problema ao enviar sua solicitação. ' +
+        'Por favor, tente novamente em alguns minutos.'
       );
-
-      deleteSession(chatId);
-    } else if (answer === 'não' || answer === 'nao') {
-      await message.reply(
-        'Obrigado pelo contato! Se mudar de ideia, estamos à disposição.'
-      );
-      deleteSession(chatId);
-    } else {
-      await message.reply('Por favor, responda com *sim* ou *não*.');
+      return;
     }
+
+    await message.reply(
+      `Perfeito, ${finalSession.name}! Recebi todas as informações:\n\n` +
+      `📅 Data: *${finalSession.date}*\n` +
+      `🕐 Horário: *${finalSession.time}*\n` +
+      `👥 Passageiros: *${finalSession.passengers}*\n` +
+      `🔄 Bate-volta: *${finalSession.roundTrip}*\n` +
+      `📍 Saída: *${finalSession.origin}*\n` +
+      `📍 Destino: *${finalSession.destination}*\n\n` +
+      `Entraremos em contato em breve com o valor e mais detalhes. Obrigado! 😊`
+    );
+
+    logRide(finalSession, chatId);
+    deleteSession(chatId);
     return;
   }
 }
